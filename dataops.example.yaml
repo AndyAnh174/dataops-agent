@@ -1,0 +1,12 @@
+version: 1
+
+pipeline:
+  stages:
+    - name: install
+      run: npm ci
+
+    - name: test
+      run: npm test
+
+    - name: build
+      run: npm run build

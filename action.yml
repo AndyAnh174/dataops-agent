@@ -1,0 +1,35 @@
+name: DataOps Agent
+description: Run a portable CI pipeline and stream correlated telemetry to DataOps Control Plane
+author: AndyAnh174
+
+inputs:
+  control-plane-url:
+    description: Base URL of the DataOps Control Plane; DATAOPS_URL can be used instead
+    required: false
+  token:
+    description: Agent bearer token; DATAOPS_TOKEN can be used instead
+    required: false
+  config:
+    description: Pipeline configuration path relative to the checked-out repository
+    required: false
+    default: dataops.yaml
+  working-directory:
+    description: Directory in which pipeline stage commands run
+    required: false
+    default: .
+
+outputs:
+  run-id:
+    description: Normalized Control Plane run ID
+  status:
+    description: Final pipeline status
+  failed-stage:
+    description: Failed stage name, or an empty value on success
+
+runs:
+  using: node24
+  main: dist/index.js
+
+branding:
+  icon: activity
+  color: blue

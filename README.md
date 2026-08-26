@@ -1,0 +1,76 @@
+# DataOps Agent
+
+Cross-platform GitHub Action that runs a repository-defined pipeline, preserves its exit code,
+and streams correlated events and logs to
+[DataOps Control Plane](https://github.com/AndyAnh174/dataops-control-plane).
+
+The action uses GitHub's Node 24 runtime, so projects do not need to install Python, Node.js,
+or Docker specifically for the agent. Pipeline commands still require their own project tools.
+
+## Usage
+
+Create `dataops.yaml`:
+
+```yaml
+version: 1
+
+pipeline:
+  stages:
+    - name: test-backend
+      working_directory: backend
+      run: |
+        uv sync --frozen --group dev
+        uv run pytest
+
+    - name: build-frontend
+      working_directory: frontend
+      run: |
+        npm ci
+        npm test
+        npm run build
+```
+
+Call the action after checkout:
+
+```yaml
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+  - uses: AndyAnh174/dataops-agent@v0
+    env:
+      DATAOPS_URL: https://dataops.example.com
+      DATAOPS_TOKEN: ${{ secrets.DATAOPS_TOKEN }}
+```
+
+GitHub metadata such as repository, commit SHA, branch, run ID, attempt, and job name is detected
+automatically. Other CI providers can provide the portable `DATAOPS_PROVIDER`,
+`DATAOPS_PROJECT_REF`, `DATAOPS_EXTERNAL_RUN_ID`, `DATAOPS_ATTEMPT`, `DATAOPS_COMMIT_SHA`,
+`DATAOPS_BRANCH`, and `DATAOPS_JOB_NAME` variables.
+
+## Behavior
+
+- Executes stages sequentially and stops at the first non-zero exit code.
+- Mirrors stdout/stderr in the CI log while shipping structured batches to the Control Plane.
+- Reports `RUNNING`, then `SUCCESS` or `FAILED` with the failed stage.
+- Batches at most 500 log entries per request.
+- Sends `DATAOPS_TOKEN` as a Bearer token and masks it in GitHub Actions output.
+
+The Control Plane redacts recognized secrets before Elasticsearch persistence. Keep using the CI
+provider's secret masking and never print credentials intentionally.
+
+## Development
+
+```bash
+npm ci
+npm test
+npm run typecheck
+npm run format:check
+npm run build
+```
+
+`dist/index.js` is committed because GitHub downloads JavaScript actions as complete packages at
+runtime.
+
+## License
+
+MIT
