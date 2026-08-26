@@ -38,6 +38,9 @@ type PipelineStage = {
 
 type PipelineConfig = {
   version: number;
+  reports?: {
+    dataQuality?: string;
+  };
   pipeline: {
     stages: PipelineStage[];
   };
@@ -82,6 +85,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
   let sequence = 0;
   let failedStage: string | undefined;
   let exitCode = 0;
+  let dataQualityReportUploaded = false;
 
   for (const stage of config.pipeline.stages) {
     const stageOutput = await runStage(stage, options.workspace);
@@ -106,6 +110,14 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
       await postJson(options, `/api/v1/runs/${runId}/logs`, {
         entries: entries.slice(offset, offset + 500),
       });
+    }
+
+    if (!dataQualityReportUploaded && config.reports?.dataQuality) {
+      dataQualityReportUploaded = await uploadDataQualityReport(
+        options,
+        runId,
+        config.reports.dataQuality,
+      );
     }
 
     if (stageOutput.exitCode !== 0) {
@@ -145,10 +157,24 @@ async function loadConfig(configPath: string): Promise<PipelineConfig> {
 
   return {
     version: 1,
+    ...normalizeReports(raw.reports),
     pipeline: {
       stages: stages.map((stage, index) => normalizeStage(stage, index)),
     },
   };
+}
+
+function normalizeReports(value: unknown): Pick<PipelineConfig, "reports"> {
+  if (value === undefined) return {};
+  if (!isRecord(value) || typeof value.data_quality !== "string") {
+    throw new Error(
+      "dataops.yaml reports.data_quality must be a report file path",
+    );
+  }
+  if (value.data_quality.trim().length === 0) {
+    throw new Error("dataops.yaml reports.data_quality cannot be empty");
+  }
+  return { reports: { dataQuality: value.data_quality } };
 }
 
 function normalizeStage(value: unknown, index: number): PipelineStage {
@@ -200,6 +226,34 @@ async function runStage(
       resolvePromise({ exitCode: code ?? 1, lines });
     });
   });
+}
+
+async function uploadDataQualityReport(
+  options: AgentOptions,
+  runId: string,
+  configuredPath: string,
+): Promise<boolean> {
+  const reportPath = isAbsolute(configuredPath)
+    ? configuredPath
+    : resolve(options.workspace, configuredPath);
+  let raw: string;
+  try {
+    raw = await readFile(reportPath, "utf8");
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (Buffer.byteLength(raw, "utf8") > 100_000) {
+    throw new Error(`Data quality report ${reportPath} exceeds 100000 bytes`);
+  }
+  const report = JSON.parse(raw) as unknown;
+  if (!isRecord(report)) {
+    throw new Error(
+      `Data quality report ${reportPath} must contain a JSON object`,
+    );
+  }
+  await postJson(options, `/api/v1/runs/${runId}/reports/data-quality`, report);
+  return true;
 }
 
 function collectLines(

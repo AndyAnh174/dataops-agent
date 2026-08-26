@@ -1,5 +1,8 @@
 version: 1
 
+reports:
+  data_quality: artifacts/data-quality-report.json
+
 pipeline:
   stages:
     - name: install

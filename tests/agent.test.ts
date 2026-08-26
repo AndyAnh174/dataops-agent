@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -91,10 +91,39 @@ describe("runAgent", () => {
 
     const workspace = await mkdtemp(join(tmpdir(), "dataops-agent-"));
     const configPath = join(workspace, "dataops.yaml");
+    const report = {
+      schema_version: "1.0",
+      contract: { name: "customer-orders", version: "1.0.0" },
+      scenario: "range",
+      success: false,
+      summary: { checks: 1, passed: 0, failed: 1 },
+      checks: [
+        {
+          id: "validity.amount_range",
+          dimension: "validity",
+          success: false,
+          expectation: "expect_column_values_to_be_between",
+          expected: { min_value: 0, max_value: 10000 },
+          observed: { unexpected_count: 2 },
+        },
+      ],
+      dataset: {
+        row_count: 20,
+        columns: ["customer_id", "age", "amount"],
+      },
+      generated_at: "2026-08-26T15:01:00Z",
+    };
+    await mkdir(join(workspace, "artifacts"));
+    await writeFile(
+      join(workspace, "artifacts", "data-quality-report.json"),
+      JSON.stringify(report),
+    );
     await writeFile(
       configPath,
       [
         "version: 1",
+        "reports:",
+        "  data_quality: artifacts/data-quality-report.json",
         "pipeline:",
         "  stages:",
         "    - name: quality",
@@ -129,6 +158,7 @@ describe("runAgent", () => {
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST /api/v1/events/pipeline",
       "POST /api/v1/runs/00000000-0000-0000-0000-000000000501/logs",
+      "POST /api/v1/runs/00000000-0000-0000-0000-000000000501/reports/data-quality",
       "POST /api/v1/runs/00000000-0000-0000-0000-000000000501/logs",
       "POST /api/v1/events/pipeline",
     ]);
@@ -168,7 +198,8 @@ describe("runAgent", () => {
         },
       ],
     });
-    expect(requests[3]?.body).toMatchObject({
+    expect(requests[2]?.body).toEqual(report);
+    expect(requests[4]?.body).toMatchObject({
       event_id: "github:501:2:agent-completed",
       event_type: "pipeline.completed",
       failed_stage: "deploy",

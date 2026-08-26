@@ -14,6 +14,9 @@ Create `dataops.yaml`:
 ```yaml
 version: 1
 
+reports:
+  data_quality: artifacts/data-quality-report.json
+
 pipeline:
   stages:
     - name: test-backend
@@ -52,11 +55,16 @@ automatically. Other CI providers can provide the portable `DATAOPS_PROVIDER`,
 - Executes stages sequentially and stops at the first non-zero exit code.
 - Mirrors stdout/stderr in the CI log while shipping structured batches to the Control Plane.
 - Reports `RUNNING`, then `SUCCESS` or `FAILED` with the failed stage.
+- Uploads a configured JSON data-quality report as soon as it exists, including when its stage exits non-zero.
 - Batches at most 500 log entries per request.
 - Sends `DATAOPS_TOKEN` as a Bearer token and masks it in GitHub Actions output.
 
-The Control Plane redacts recognized secrets before Elasticsearch persistence. Keep using the CI
-provider's secret masking and never print credentials intentionally.
+`reports.data_quality` is optional and resolved from the action workspace on Linux, macOS, and
+Windows. The report must be a JSON object no larger than 100,000 bytes. The Control Plane validates
+its contract, redacts recognized secrets, and deduplicates retries by SHA-256 checksum.
+
+The Control Plane also redacts recognized secrets before Elasticsearch persistence. Keep using the
+CI provider's secret masking and never print credentials intentionally.
 
 ## Development
 
