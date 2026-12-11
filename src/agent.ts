@@ -40,6 +40,7 @@ type PipelineConfig = {
   version: number;
   reports?: {
     dataQuality?: string;
+    anomalyGate?: boolean;
   };
   pipeline: {
     stages: PipelineStage[];
@@ -57,6 +58,22 @@ type PipelineLogEntry = {
   tags: string[];
   metadata: Record<string, string | number>;
 };
+
+type AnomalyVerdict = {
+  is_anomaly: boolean;
+  score?: number;
+  max_robust_z?: number | null;
+  triggered_by?: string[];
+  model_version?: string;
+};
+
+type ReportUpload = {
+  uploaded: boolean;
+  anomaly?: AnomalyVerdict;
+};
+
+/** Same code as `dataops-cli report --gate`: the batch was held by the anomaly model. */
+export const ANOMALY_EXIT_CODE = 3;
 
 type StageOutput = {
   exitCode: number;
@@ -113,11 +130,38 @@ export async function runAgent(options: AgentOptions): Promise<AgentResult> {
     }
 
     if (!dataQualityReportUploaded && config.reports?.dataQuality) {
-      dataQualityReportUploaded = await uploadDataQualityReport(
+      const upload = await uploadDataQualityReport(
         options,
         runId,
         config.reports.dataQuality,
       );
+      dataQualityReportUploaded = upload.uploaded;
+      if (
+        config.reports.anomalyGate &&
+        upload.anomaly?.is_anomaly === true &&
+        stageOutput.exitCode === 0
+      ) {
+        const message = describeHeldBatch(upload.anomaly);
+        process.stderr.write(`${message}\n`);
+        await postJson(options, `/api/v1/runs/${runId}/logs`, {
+          entries: [
+            {
+              occurred_at: new Date().toISOString(),
+              job_name: options.context.jobName,
+              stage: stage.name,
+              level: "ERROR",
+              stream: "stderr",
+              sequence: sequence++,
+              message,
+              tags: ["ci", options.context.provider, "anomaly-gate"],
+              metadata: { exit_code: ANOMALY_EXIT_CODE },
+            },
+          ],
+        });
+        exitCode = ANOMALY_EXIT_CODE;
+        failedStage = stage.name;
+        break;
+      }
     }
 
     if (stageOutput.exitCode !== 0) {
@@ -174,7 +218,34 @@ function normalizeReports(value: unknown): Pick<PipelineConfig, "reports"> {
   if (value.data_quality.trim().length === 0) {
     throw new Error("dataops.yaml reports.data_quality cannot be empty");
   }
-  return { reports: { dataQuality: value.data_quality } };
+  if (
+    value.anomaly_gate !== undefined &&
+    typeof value.anomaly_gate !== "boolean"
+  ) {
+    throw new Error("dataops.yaml reports.anomaly_gate must be true or false");
+  }
+  return {
+    reports: {
+      dataQuality: value.data_quality,
+      ...(value.anomaly_gate === true ? { anomalyGate: true } : {}),
+    },
+  };
+}
+
+function describeHeldBatch(verdict: AnomalyVerdict): string {
+  const details = [
+    typeof verdict.score === "number" ? `score ${verdict.score}` : undefined,
+    typeof verdict.max_robust_z === "number"
+      ? `max robust z ${verdict.max_robust_z}`
+      : undefined,
+    verdict.triggered_by?.length
+      ? `triggered by ${verdict.triggered_by.join(", ")}`
+      : undefined,
+    verdict.model_version ? `model ${verdict.model_version}` : undefined,
+  ].filter((part): part is string => part !== undefined);
+  return `DataOps anomaly gate held the batch${
+    details.length ? ` (${details.join("; ")})` : ""
+  }; later stages are skipped.`;
 }
 
 function normalizeStage(value: unknown, index: number): PipelineStage {
@@ -232,7 +303,7 @@ async function uploadDataQualityReport(
   options: AgentOptions,
   runId: string,
   configuredPath: string,
-): Promise<boolean> {
+): Promise<ReportUpload> {
   const reportPath = isAbsolute(configuredPath)
     ? configuredPath
     : resolve(options.workspace, configuredPath);
@@ -240,7 +311,8 @@ async function uploadDataQualityReport(
   try {
     raw = await readFile(reportPath, "utf8");
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { uploaded: false };
     throw error;
   }
   if (Buffer.byteLength(raw, "utf8") > 100_000) {
@@ -252,8 +324,15 @@ async function uploadDataQualityReport(
       `Data quality report ${reportPath} must contain a JSON object`,
     );
   }
-  await postJson(options, `/api/v1/runs/${runId}/reports/data-quality`, report);
-  return true;
+  const receipt = await postJson(
+    options,
+    `/api/v1/runs/${runId}/reports/data-quality`,
+    report,
+  );
+  const anomaly = receipt.anomaly;
+  return isRecord(anomaly) && typeof anomaly.is_anomaly === "boolean"
+    ? { uploaded: true, anomaly: anomaly as AnomalyVerdict }
+    : { uploaded: true };
 }
 
 function collectLines(

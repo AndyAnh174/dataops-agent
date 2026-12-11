@@ -16,6 +16,7 @@ version: 1
 
 reports:
   data_quality: artifacts/data-quality-report.json
+  anomaly_gate: true # optional: stop when the anomaly model holds the batch
 
 pipeline:
   stages:
@@ -62,6 +63,13 @@ automatically. Other CI providers can provide the portable `DATAOPS_PROVIDER`,
 `reports.data_quality` is optional and resolved from the action workspace on Linux, macOS, and
 Windows. The report must be a JSON object no larger than 100,000 bytes. The Control Plane validates
 its contract, redacts recognized secrets, and deduplicates retries by SHA-256 checksum.
+
+`reports.anomaly_gate` (default `false`) turns the platform's anomaly verdict into a gate. When the
+project has a trained model and the upload answers `anomaly.is_anomaly: true`, the agent logs the
+verdict as an `ERROR` line, marks the stage that produced the report as failed with exit code `3`
+(the same code as `dataops-cli report --gate`) and skips the later stages, so a batch that passed
+every rule but looks unlike the project's normal batches is not built or deployed. Without a trained
+model, or with the gate off, the verdict is only recorded on the platform.
 
 The Control Plane also redacts recognized secrets before Elasticsearch persistence. Keep using the
 CI provider's secret masking and never print credentials intentionally.
